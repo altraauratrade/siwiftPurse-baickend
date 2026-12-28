@@ -1,13 +1,23 @@
 /**
  * Zoho ZeptoMail REST API email sender for SwiftPurse Bank.
  *
- * All email delivery uses the Zoho REST API and ZOHO_CPAAS_API_KEY.
- * Delivery uses the Zoho REST API exclusively.
+ * All email delivery uses the Zoho / ZeptoMail REST API exclusively.
+ * SMTP support has been completely removed.
+ *
+ * Required environment variables:
+ *   ZOHO_CPAAS_API_KEY   – Agent Send Mail Token (with or without the
+ *                          "Zoho-enczapikey " prefix)
+ *   ZOHO_FROM_EMAIL      – verified sender address
+ *   ZOHO_FROM_NAME       – display name (optional, falls back to FROM_NAME)
+ *
+ * Optional:
+ *   ZOHO_EMAIL_API_URL   – override the REST endpoint
+ *                          (default: https://api.zeptomail.com/v1.1/email)
  *
  * Delivery is processed in the background so OTP, registration, login,
  * password-reset, PIN-reset, transfer and admin requests are not held open
  * while Zoho processes an email. Existing sendMail(to, subject, html, text)
- * call sites remain compatible.
+ * call sites remain fully compatible.
  *
  * IMPORTANT: This is an in-process queue. Messages still pending when the
  * server process stops may be lost. For durable delivery across restarts,
@@ -48,7 +58,7 @@ function getZohoConfig() {
     apiKey: clean(process.env.ZOHO_CPAAS_API_KEY),
     fromEmail: clean(process.env.ZOHO_FROM_EMAIL || process.env.FROM_EMAIL || 'support@swiftcaptial.com'),
     fromName: clean(process.env.ZOHO_FROM_NAME || process.env.FROM_NAME || 'SwiftPurse Bank'),
-    restBase: clean(process.env.ZOHO_EMAIL_API_URL || 'https://cpaas.zoho.com/v1.1/email'),
+    restBase: clean(process.env.ZOHO_EMAIL_API_URL || 'https://api.zeptomail.com/v1.1/email'),
   };
 }
 
