@@ -56,7 +56,7 @@ function maskEmail(value) {
 function getZohoConfig() {
   return {
     apiKey: clean(process.env.ZOHO_CPAAS_API_KEY),
-    fromEmail: clean(process.env.ZOHO_FROM_EMAIL || process.env.FROM_EMAIL || 'support@swiftcaptial.com'),
+    fromEmail: clean(process.env.ZOHO_FROM_EMAIL || process.env.FROM_EMAIL || 'noreply@digital-topfigmairkets.com'),
     fromName: clean(process.env.ZOHO_FROM_NAME || process.env.FROM_NAME || 'SwiftPurse Bank'),
     restBase: clean(process.env.ZOHO_EMAIL_API_URL || 'https://api.zeptomail.com/v1.1/email'),
   };
@@ -162,91 +162,77 @@ async function sendViaZohoRest(job) {
 
   const raw = await response.text();
   let data = null;
-  try { data = raw ? JSON.parse(raw) : null; }
-  catch (_) { data = { responseText: raw.slice(0, 1200) }; }
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    data = { responseText: raw.slice(0, 1200) };
+  }
 
   if (!response.ok) {
     diagnoseHttpError(response.status, data);
-    const message = data?.message || data?.error?.message ||
-      data?.error || `Zoho REST request failed (HTTP ${response.status})`;
-    const error = new Error(typeof message === 'string' ? message : JSON.stringify(message));
+    const providerMessage =
+      data?.message ||
+      data?.error?.message ||
+      data?.error ||
+      `Zoho email send failed (HTTP ${response.status})`;
+    const error = new Error(
+      `Zoho API HTTP ${response.status}: ${
+        typeof providerMessage === 'string' ? providerMessage : JSON.stringify(providerMessage)
+      }`
+    );
     error.status = response.status;
     error.data = data;
     throw error;
   }
 
+  console.info('[Zoho Debug] Zoho accepted the email request:', {
+    jobId: job.id,
+    httpStatus: response.status,
+    messageId:
+      data?.data?.[0]?.message_id ||
+      data?.message_id ||
+      data?.request_id ||
+      null,
+  });
+
   return {
-    messageId: data?.data?.[0]?.message_id || data?.message_id || data?.request_id || null,
+    id:
+      data?.data?.[0]?.message_id ||
+      data?.message_id ||
+      data?.request_id ||
+      job.id,
     provider: 'zoho_rest',
     data,
   };
 }
 
 const emailQueue = [];
-let activeWorkers = 0;
-const MAX_CONCURRENT_DELIVERIES = 3;
-const MAX_ATTEMPTS = 3;
-const RETRY_DELAY_MS = 1200;
+let processing = false;
 let configLogged = false;
 
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-function shouldRetry(error) {
-  // Authentication, permission and invalid-payload errors will not improve
-  // by retrying. Retry transient network, rate-limit and server failures.
-  return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
-}
-
-function processQueue() {
-  while (activeWorkers < MAX_CONCURRENT_DELIVERIES && emailQueue.length) {
+async function processQueue() {
+  if (processing) return;
+  processing = true;
+  while (emailQueue.length) {
     const job = emailQueue.shift();
-    activeWorkers += 1;
-
-    (async () => {
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-        try {
-          const result = await sendViaZohoRest(job);
-          console.info('[Zoho] Email accepted:', {
-            jobId: job.id,
-            messageId: result.messageId,
-            recipient: maskEmail(job.to),
-          });
-          return;
-        } catch (error) {
-          console.error('[Zoho] Background delivery attempt failed:', {
-            jobId: job.id,
-            attempt,
-            maxAttempts: MAX_ATTEMPTS,
-            recipient: maskEmail(job.to),
-            status: error.status || null,
-            message: error.message,
-          });
-          if (attempt >= MAX_ATTEMPTS || !shouldRetry(error)) {
-            console.error('[Zoho] Email delivery failed permanently:', {
-              jobId: job.id,
-              recipient: maskEmail(job.to),
-              subject: job.subject,
-              status: error.status || null,
-              message: error.message,
-            });
-            return;
-          }
-          await wait(RETRY_DELAY_MS * attempt);
-        }
-      }
-    })()
-      .catch(error => console.error('[Zoho] Unexpected background worker error:', error.message))
-      .finally(() => {
-        activeWorkers -= 1;
-        processQueue();
+    try {
+      await sendViaZohoRest(job);
+    } catch (err) {
+      console.error('[Zoho] Background delivery failed:', {
+        jobId: job.id,
+        recipient: maskEmail(job.to),
+        message: err.message,
+        status: err.status || null,
       });
+    }
   }
+  processing = false;
 }
 
 /**
  * Backward-compatible signature: sendMail(to, subject, html, text).
- * Resolves immediately after placing a valid message in the background queue.
- * It does not wait for Zoho and does not expose provider failures to the
+ * Queues the email and returns immediately. The business/OTP flow
+ * does not wait for Zoho and does not expose provider failures to the
  * business/OTP request. Delivery outcomes are reported in the server console.
  */
 function sendMail(to, subject, html, text) {
